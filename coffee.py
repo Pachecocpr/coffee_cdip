@@ -439,7 +439,6 @@ else:
                         else:
                             st.warning("Preencha todos os campos.")
 
-            # --- ABA DE RECUPERAÇÃO / REDEFINIÇÃO DE PALAVRA-PASSE ---
             with tab_recuperar:
                 st.caption("Esqueceu a sua palavra-passe? Utilize o seu e-mail e a Chave Mestra para redefinir.")
                 with st.form("form_recuperacao_senha"):
@@ -869,7 +868,7 @@ else:
             st.code(link_convidado)
 
         # ----------------------------------------------------
-        # 8. PAINEL MASTER / ADM
+        # 8. PAINEL MASTER / ADM (COM EXCLUSÃO DE USUÁRIO)
         # ----------------------------------------------------
         elif opcao == "🛠️ Painel Master (Gestão)" and user["perfil"] in ["Master", "ADM"]:
             st.header("🛠️ Administração do Sistema e Perfis")
@@ -888,7 +887,7 @@ else:
 
                 st.dataframe(df_users, use_container_width=True)
 
-                st.subheader("Editar Dados do Usuário / Resetar Senha")
+                st.subheader("Editar Dados do Usuário, Resetar Senha ou Excluir")
                 
                 user_dict = dict(zip(df_users["id"], df_users["Nome/Login"]))
                 user_selected_id = st.selectbox("Selecione o Usuário:", list(user_dict.keys()), format_func=lambda x: f"ID {x} - {user_dict[x]}")
@@ -910,21 +909,38 @@ else:
                 with col_u4:
                     nova_senha = st.text_input("Nova Palavra-passe (vazio para não alterar):", type="password")
 
-                if st.button("Salvar Alterações do Usuário"):
-                    try:
-                        conn = get_db_connection()
-                        c = conn.cursor()
-                        c.execute("UPDATE usuarios SET nome = ?, email = ?, perfil = ? WHERE id = ?", (novo_login, novo_email, novo_perfil, user_selected_id))
-                        
-                        if nova_senha:
-                            c.execute("UPDATE usuarios SET senha = ? WHERE id = ?", (hash_senha(nova_senha), user_selected_id))
-                        
-                        conn.commit()
-                        conn.close()
-                        st.success(f"Usuário ID {user_selected_id} atualizado com sucesso!")
-                        st.rerun()
-                    except sqlite3.IntegrityError:
-                        st.error("O E-mail ou Login informado já pertence a outro usuário.")
+                col_btn1, col_btn2 = st.columns(2)
+
+                with col_btn1:
+                    if st.button("💾 Salvar Alterações do Usuário"):
+                        try:
+                            conn = get_db_connection()
+                            c = conn.cursor()
+                            c.execute("UPDATE usuarios SET nome = ?, email = ?, perfil = ? WHERE id = ?", (novo_login, novo_email, novo_perfil, user_selected_id))
+                            
+                            if nova_senha:
+                                c.execute("UPDATE usuarios SET senha = ? WHERE id = ?", (hash_senha(nova_senha), user_selected_id))
+                            
+                            conn.commit()
+                            conn.close()
+                            st.success(f"Usuário ID {user_selected_id} atualizado com sucesso!")
+                            st.rerun()
+                        except sqlite3.IntegrityError:
+                            st.error("O E-mail ou Login informado já pertence a outro usuário.")
+
+                with col_btn2:
+                    if st.button("🗑️ Excluir Usuário Permanentemente"):
+                        if user_selected_id == user["id"]:
+                            st.error("Você não pode excluir a sua própria conta enquanto estiver logado com ela.")
+                        else:
+                            conn = get_db_connection()
+                            c = conn.cursor()
+                            # Apaga registros vinculados ou zera chaves estrangeiras se necessário
+                            c.execute("DELETE FROM usuarios WHERE id = ?", (user_selected_id,))
+                            conn.commit()
+                            conn.close()
+                            st.success(f"Usuário ID {user_selected_id} excluído permanentemente com sucesso!")
+                            st.rerun()
 
             with tab_pix_cfg:
                 st.subheader("⚙️ Alterar Chave Pix e Chave Mestra de Segurança")
