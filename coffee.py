@@ -239,7 +239,8 @@ def init_db():
             "nome_recebedor": "GESTAO CAFE COLETIVO",
             "cidade_recebedor": "BELO HORIZONTE",
             "data_vencimento_rateio": datetime.now().strftime("%d/%m/%Y"),
-            "valor_rateio_por_pessoa": 0.0
+            "valor_rateio_por_pessoa": 0.0,
+            "chave_mestra_recuperacao": "NEXTGEN2026"
         }
         with open(ARQUIVO_CONFIG, "w") as f:
             json.dump(config_inicial, f)
@@ -267,6 +268,8 @@ def carregar_config():
             config["data_vencimento_rateio"] = datetime.now().strftime("%d/%m/%Y")
         if "valor_rateio_por_pessoa" not in config:
             config["valor_rateio_por_pessoa"] = 0.0
+        if "chave_mestra_recuperacao" not in config:
+            config["chave_mestra_recuperacao"] = "NEXTGEN2026"
         return config
 
 def salvar_config(config):
@@ -390,12 +393,12 @@ else:
         with col_login_box:
             st.markdown('<div class="login-title">☕ Café Coletivo</div>', unsafe_allow_html=True)
             
-            tab_login, tab_cadastro = st.tabs(["🔒 Entrar", "📝 Aderir ao Café"])
+            tab_login, tab_cadastro, tab_recuperar = st.tabs(["🔒 Entrar", "📝 Aderir ao Café", "🔑 Recuperar Palavra-passe"])
 
             with tab_login:
                 with st.form("form_login"):
-                    login_input = st.text_input("Login:")
-                    senha_input = st.text_input("Senha:", type="password")
+                    login_input = st.text_input("Login ou E-mail:")
+                    senha_input = st.text_input("Palavra-passe:", type="password")
                     btn_entrar = st.form_submit_button("Acessar Painel")
 
                     if btn_entrar:
@@ -418,7 +421,7 @@ else:
                 with st.form("form_cadastro"):
                     nome_cad = st.text_input("Nome Completo / Login:")
                     email_cad = st.text_input("E-mail Corporativo:")
-                    senha_cad = st.text_input("Senha de Acesso:", type="password")
+                    senha_cad = st.text_input("Palavra-passe de Acesso:", type="password")
                     btn_cadastrar = st.form_submit_button("Confirmar Adesão")
 
                     if btn_cadastrar:
@@ -435,6 +438,39 @@ else:
                                 st.error("E-mail ou Login já cadastrado.")
                         else:
                             st.warning("Preencha todos os campos.")
+
+            # --- ABA DE RECUPERAÇÃO / REDEFINIÇÃO DE PALAVRA-PASSE ---
+            with tab_recuperar:
+                st.caption("Esqueceu a sua palavra-passe? Utilize o seu e-mail e a Chave Mestra para redefinir.")
+                with st.form("form_recuperacao_senha"):
+                    email_rec = st.text_input("E-mail ou Login registado:")
+                    chave_mestra_input = st.text_input("Chave Mestra de Segurança:", type="password", help="Chave definida nas configurações do sistema (Padrão: NEXTGEN2026)")
+                    nova_senha_rec = st.text_input("Nova Palavra-passe:", type="password")
+                    
+                    btn_redefinir = st.form_submit_button("🔑 Redefinir Palavra-passe")
+
+                    if btn_redefinir:
+                        chave_mestra_correta = config_pix.get("chave_mestra_recuperacao", "NEXTGEN2026")
+                        
+                        if not email_rec or not chave_mestra_input or not nova_senha_rec:
+                            st.warning("Preencha todos os campos do formulário.")
+                        elif chave_mestra_input.strip() != chave_mestra_correta:
+                            st.error("Chave Mestra de Segurança incorreta.")
+                        else:
+                            conn = get_db_connection()
+                            c = conn.cursor()
+                            c.execute("SELECT id FROM usuarios WHERE email = ? OR nome = ?", (email_rec, email_rec))
+                            usr_exist = c.fetchone()
+
+                            if usr_exist:
+                                hash_nova = hash_senha(nova_senha_rec)
+                                c.execute("UPDATE usuarios SET senha = ? WHERE id = ?", (hash_nova, usr_exist[0]))
+                                conn.commit()
+                                conn.close()
+                                st.success("Palavra-passe alterada com sucesso! Já pode aceder pela aba 'Entrar'.")
+                            else:
+                                conn.close()
+                                st.error("Utilizador/E-mail não encontrado.")
 
     # --- PAINEL DO USUÁRIO / MASTER ---
     else:
@@ -747,7 +783,7 @@ else:
                 st.info("Nenhuma doação registrada ainda. Seja o primeiro a pontuar!")
 
         # ----------------------------------------------------
-        # 7. CHAVE PIX & CONTRIBUIÇÃO (COM CORREÇÃO DO MIN_VALUE)
+        # 7. CHAVE PIX & CONTRIBUIÇÃO
         # ----------------------------------------------------
         elif opcao == "💳 Chave Pix & Contribuição":
             st.header("💳 Chave Pix Oficial e Rateio do Café Coletivo")
@@ -789,7 +825,6 @@ else:
 
             st.subheader("📤 Registrar Pagamento / Anexar Comprovante")
             
-            # Ajuste de segurança para o valor inicial do input
             valor_sugerido_input = float(valor_rateio_dinamico) if valor_rateio_dinamico > 0 else 0.00
 
             with st.form("form_comprovante"):
@@ -841,7 +876,7 @@ else:
 
             tab_users, tab_pix_cfg, tab_rateio, tab_limpeza = st.tabs([
                 "👥 Controle de Usuários", 
-                "⚙️ Configurações Pix", 
+                "⚙️ Configurações Pix & Segurança", 
                 "💰 Gestão de Rateio", 
                 "🧹 Limpeza de Dados"
             ])
@@ -873,7 +908,7 @@ else:
                 with col_u3:
                     novo_perfil = st.selectbox("Novo Perfil:", ["Usuário", "ADM", "Master", "Convidado"], index=["Usuário", "ADM", "Master", "Convidado"].index(user_data[2]) if user_data and user_data[2] in ["Usuário", "ADM", "Master", "Convidado"] else 0)
                 with col_u4:
-                    nova_senha = st.text_input("Nova Senha (deixe vazio para não alterar):", type="password")
+                    nova_senha = st.text_input("Nova Palavra-passe (vazio para não alterar):", type="password")
 
                 if st.button("Salvar Alterações do Usuário"):
                     try:
@@ -892,8 +927,7 @@ else:
                         st.error("O E-mail ou Login informado já pertence a outro usuário.")
 
             with tab_pix_cfg:
-                st.subheader("⚙️ Alterar e Cadastrar Chave Pix")
-                st.write("Informe **exclusivamente** o valor da chave no campo correspondente para evitar erros no QR Code.")
+                st.subheader("⚙️ Alterar Chave Pix e Chave Mestra de Segurança")
 
                 tipos_pix = ["Telefone", "E-mail", "CPF / CNPJ", "Chave Aleatória (EVP)"]
                 tipo_atual = config_pix.get("tipo_chave", "Telefone")
@@ -912,7 +946,11 @@ else:
                     with col_p4:
                         cidade = st.text_input("Cidade do Titular:", value=config_pix.get("cidade_recebedor", "BELO HORIZONTE"))
 
-                    if st.form_submit_button("💾 Salvar Nova Chave Pix"):
+                    st.divider()
+                    st.write("🔑 **Chave Mestra para Recuperação de Palavras-passe:**")
+                    chave_mestra = st.text_input("Chave Mestra de Segurança:", value=config_pix.get("chave_mestra_recuperacao", "NEXTGEN2026"), type="password")
+
+                    if st.form_submit_button("💾 Salvar Configurações"):
                         chave_limpa = chave.strip()
 
                         if tipo_chave_sel == "Telefone":
@@ -929,9 +967,10 @@ else:
                         config_pix["chave_pix"] = chave_limpa
                         config_pix["nome_recebedor"] = remover_acentos(nome)
                         config_pix["cidade_recebedor"] = remover_acentos(cidade)
+                        config_pix["chave_mestra_recuperacao"] = chave_mestra.strip()
                         salvar_config(config_pix)
                         
-                        st.success(f"Chave Pix salva e validada com sucesso! Valor: '{chave_limpa}'")
+                        st.success("Configurações atualizadas com sucesso!")
                         st.rerun()
 
             with tab_rateio:
@@ -1000,7 +1039,7 @@ else:
                                 file_name=row_pag["Arquivo"]
                             )
                 else:
-                    st.info("Nenum comprovante enviado até o momento.")
+                    st.info("Nenhum comprovante enviado até o momento.")
 
             with tab_limpeza:
                 st.subheader("🧹 Limpeza Seletiva de Dados (Apenas Usuário Master)")
