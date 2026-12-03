@@ -527,7 +527,13 @@ else:
                 conn
             )
             
-            total_arrecadado_real = pd.read_sql_query("SELECT SUM(valor_pago) as total FROM pagamentos", conn)["total"].fillna(0).iloc[0]
+            # Soma apenas pagamentos vinculados a membros ativos válidos
+            total_arrecadado_real = pd.read_sql_query("""
+                SELECT SUM(p.valor_pago) as total 
+                FROM pagamentos p
+                JOIN usuarios u ON p.usuario_id = u.id
+                WHERE u.ativo = 1 AND u.perfil IN ('Master', 'ADM', 'Usuário')
+            """, conn)["total"].fillna(0).iloc[0]
             
             # Soma quanto CADA usuário já pagou individualmente
             df_pags_usuario = pd.read_sql_query(
@@ -549,10 +555,15 @@ else:
                 pago = mapa_pagos.get(uid, 0.0)
                 return round(max(0.0, cota_por_pessoa - pago), 2)
 
+            def definir_status_individual(uid):
+                pago = mapa_pagos.get(uid, 0.0)
+                devido = calcular_devido_individual(uid)
+                if pago > 0 and devido <= 0.01:
+                    return "🟢 Pago"
+                return "🔴 Pendente"
+
             df_membros["Valor Devido (R$)"] = df_membros["id"].apply(calcular_devido_individual)
-            df_membros["Status"] = df_membros["Valor Devido (R$)"].apply(
-                lambda v: "🟢 Pago" if v <= 0.01 else "🔴 Pendente"
-            )
+            df_membros["Status"] = df_membros["id"].apply(definir_status_individual)
 
             qtd_pagos = len(df_membros[df_membros["Status"] == "🟢 Pago"])
             qtd_pendentes = len(df_membros[df_membros["Status"] == "🔴 Pendente"])
@@ -817,13 +828,21 @@ else:
 
             data_venc_br = formatar_data_br(config_pix.get("data_vencimento_rateio", ""))
             
-            # Cota individual fixa menos o que este usuário já pagou
+            # Valor fixo por pessoa no rateio e saldo individual restante
             cota_individual = round((total_compras / total_membros_cnt), 2) if total_membros_cnt > 0 else 0.00
-            valor_rateio_dinamico = round(max(0.0, cota_individual - pago_pelo_usuario), 2)
+            saldo_devedor_usuario = round(max(0.0, cota_individual - pago_pelo_usuario), 2)
 
-            col_r1, col_r2 = st.columns(2)
-            col_r1.metric("💰 Seu Saldo Devedor Atual", f"R$ {valor_rateio_dinamico:.2f}", f"Cota total: R$ {cota_individual:.2f}")
-            col_r2.metric("📅 Data Limite de Pagamento", data_venc_br)
+            # Define o valor para o Pix: prioriza o saldo devedor do usuário; se já pagou, mostra a cota por pessoa
+            valor_para_pix = saldo_devedor_usuario if saldo_devedor_usuario > 0 else cota_individual
+
+            col_r1, col_r2, col_r3 = st.columns(3)
+            col_r1.metric("👥 Valor por Pessoa (Rateio)", f"R$ {cota_individual:.2f}")
+            col_r2.metric(
+                "💰 Seu Saldo a Pagar", 
+                f"R$ {saldo_devedor_usuario:.2f}", 
+                "Quitado" if (cota_individual > 0 and saldo_devedor_usuario == 0) else f"Já pago: R$ {pago_pelo_usuario:.2f}"
+            )
+            col_r3.metric("📅 Data Limite de Pagamento", data_venc_br)
 
             st.divider()
 
@@ -831,7 +850,7 @@ else:
                 chave=config_pix["chave_pix"], 
                 nome=config_pix.get("nome_recebedor", "CAFE COLETIVO"), 
                 cidade=config_pix.get("cidade_recebedor", "BELO HORIZONTE"),
-                valor=valor_rateio_dinamico
+                valor=valor_para_pix
             )
             url_qr = obter_url_qr_code(payload_pix)
 
@@ -842,13 +861,14 @@ else:
                 st.write(f"**Tipo de Chave:** {config_pix.get('tipo_chave', 'E-mail')}")
                 st.write(f"**Chave Pix Registrada:** `{config_pix['chave_pix']}`")
                 st.write(f"**Titular:** {remover_acentos(config_pix.get('nome_recebedor', 'CAFE COLETIVO'))}")
+                st.write(f"**Valor no QR Code Pix:** `R$ {valor_para_pix:.2f}`")
                 st.text_area("Copia e Cola Pix (Payload EMV):", payload_pix, height=100)
 
             st.divider()
 
             st.subheader("📤 Registrar Pagamento / Anexar Comprovante")
             
-            valor_sugerido_input = float(valor_rateio_dinamico) if valor_rateio_dinamico > 0 else 0.00
+            valor_sugerido_input = float(valor_para_pix) if valor_para_pix > 0 else 0.00
 
             with st.form("form_comprovante"):
                 valor_pago_input = st.number_input(
@@ -959,6 +979,7 @@ else:
                         else:
                             conn = get_db_connection()
                             c = conn.cursor()
+                            c.execute("DELETE FROM pagamentos WHERE usuario_id = ?", (user_selected_id,))
                             c.execute("DELETE FROM usuarios WHERE id = ?", (user_selected_id,))
                             conn.commit()
                             conn.close()
