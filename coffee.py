@@ -527,13 +527,11 @@ else:
                 conn
             )
             
-            # Soma apenas pagamentos vinculados a membros ativos válidos
-            total_arrecadado_real = pd.read_sql_query("""
-                SELECT SUM(p.valor_pago) as total 
-                FROM pagamentos p
-                JOIN usuarios u ON p.usuario_id = u.id
-                WHERE u.ativo = 1 AND u.perfil IN ('Master', 'ADM', 'Usuário')
-            """, conn)["total"].fillna(0).iloc[0]
+            # Soma todos os pagamentos registrados no sistema
+            total_arrecadado_real = pd.read_sql_query(
+                "SELECT SUM(valor_pago) as total FROM pagamentos", 
+                conn
+            )["total"].fillna(0).iloc[0]
             
             # Soma quanto CADA usuário já pagou individualmente
             df_pags_usuario = pd.read_sql_query(
@@ -545,7 +543,7 @@ else:
             data_venc_br = formatar_data_br(config_pix.get("data_vencimento_rateio", ""))
             total_membros_qtd = len(df_membros)
 
-            # Cota fixa por participante (não muda quando outros pagam)
+            # Cota fixa recalculada pelo número atual de participantes ativos
             cota_por_pessoa = round((total_investido / total_membros_qtd), 2) if total_membros_qtd > 0 else 0.00
 
             # Mapeia o total pago por cada ID de usuário
@@ -558,29 +556,32 @@ else:
             def definir_status_individual(uid):
                 pago = mapa_pagos.get(uid, 0.0)
                 devido = calcular_devido_individual(uid)
-                if pago > 0 and devido <= 0.01:
+                if pago > 0 and devido == 0:
                     return "🟢 Pago"
+                elif pago > 0 and devido > 0:
+                    return "🟡 Parcial (Diferença)"
                 return "🔴 Pendente"
 
+            df_membros["Já Pago (R$)"] = df_membros["id"].apply(lambda uid: round(mapa_pagos.get(uid, 0.0), 2))
             df_membros["Valor Devido (R$)"] = df_membros["id"].apply(calcular_devido_individual)
             df_membros["Status"] = df_membros["id"].apply(definir_status_individual)
 
             qtd_pagos = len(df_membros[df_membros["Status"] == "🟢 Pago"])
-            qtd_pendentes = len(df_membros[df_membros["Status"] == "🔴 Pendente"])
+            qtd_pendentes = len(df_membros[df_membros["Status"] != "🟢 Pago"])
             saldo_restante = max(0.0, total_investido - total_arrecadado_real)
 
-            c_part1, c_part2 = st.columns([1, 1.2])
+            c_part1, c_part2 = st.columns([1, 1.3])
 
             with c_part1:
                 st.write(f"**Data Vencimento:** `{data_venc_br}`")
-                st.metric("Total Arrecadado (Real)", f"R$ {total_arrecadado_real:.2f}", f"{qtd_pagos}/{total_membros_qtd} Pagos")
+                st.metric("Total Arrecadado (Real)", f"R$ {total_arrecadado_real:.2f}", f"{qtd_pagos}/{total_membros_qtd} Quitados")
                 if qtd_pendentes > 0:
-                    st.caption(f"💡 Cota por participante: **R$ {cota_por_pessoa:.2f}** | Falta arrecadar: **R$ {saldo_restante:.2f}**")
+                    st.caption(f"💡 Cota atual por participante: **R$ {cota_por_pessoa:.2f}** | Falta arrecadar: **R$ {saldo_restante:.2f}**")
                 else:
                     st.caption("🎉 Rateio 100% quitado por todos os membros!")
 
                 df_graf_rateio = pd.DataFrame({
-                    "Status": ["Pago", "Pendente"],
+                    "Status": ["Quitado", "Pendente / Parcial"],
                     "Quantidade": [qtd_pagos, qtd_pendentes]
                 })
                 fig_rateio = px.pie(
@@ -589,7 +590,7 @@ else:
                     names="Status", 
                     hole=0.5,
                     color="Status",
-                    color_discrete_map={"Pago": "#00F0FF", "Pendente": "#FF0055"},
+                    color_discrete_map={"Quitado": "#00F0FF", "Pendente / Parcial": "#FF0055"},
                     template="plotly_dark"
                 )
                 fig_rateio.update_layout(margin=dict(t=20, b=20, l=10, r=10), height=220)
@@ -598,9 +599,9 @@ else:
             with c_part2:
                 st.write("📋 **Lista de Transparência do Rateio:**")
                 st.dataframe(
-                    df_membros[["nome", "perfil", "Status", "Valor Devido (R$)"]]
-                    .rename(columns={"nome": "Participante", "perfil": "Perfil"})
-                    .style.format({"Valor Devido (R$)": "R$ {:.2f}"}),
+                    df_membros[["nome", "Status", "Já Pago (R$)", "Valor Devido (R$)"]]
+                    .rename(columns={"nome": "Participante"})
+                    .style.format({"Já Pago (R$)": "R$ {:.2f}", "Valor Devido (R$)": "R$ {:.2f}"}),
                     use_container_width=True,
                     height=280
                 )
@@ -828,21 +829,26 @@ else:
 
             data_venc_br = formatar_data_br(config_pix.get("data_vencimento_rateio", ""))
             
-            # Valor fixo por pessoa no rateio e saldo individual restante
+            # Valor atual por pessoa no rateio e diferença restante do usuário
             cota_individual = round((total_compras / total_membros_cnt), 2) if total_membros_cnt > 0 else 0.00
             saldo_devedor_usuario = round(max(0.0, cota_individual - pago_pelo_usuario), 2)
 
-            # Define o valor para o Pix: prioriza o saldo devedor do usuário; se já pagou, mostra a cota por pessoa
+            # Define o valor para o Pix: prioriza a diferença/saldo devedor; se quitado, exibe a cota atual por pessoa
             valor_para_pix = saldo_devedor_usuario if saldo_devedor_usuario > 0 else cota_individual
+
+            titulo_card_saldo = "💰 Diferença a Pagar" if (pago_pelo_usuario > 0 and saldo_devedor_usuario > 0) else "💰 Seu Saldo a Pagar"
 
             col_r1, col_r2, col_r3 = st.columns(3)
             col_r1.metric("👥 Valor por Pessoa (Rateio)", f"R$ {cota_individual:.2f}")
             col_r2.metric(
-                "💰 Seu Saldo a Pagar", 
+                titulo_card_saldo, 
                 f"R$ {saldo_devedor_usuario:.2f}", 
                 "Quitado" if (cota_individual > 0 and saldo_devedor_usuario == 0) else f"Já pago: R$ {pago_pelo_usuario:.2f}"
             )
             col_r3.metric("📅 Data Limite de Pagamento", data_venc_br)
+
+            if pago_pelo_usuario > 0 and saldo_devedor_usuario > 0:
+                st.info(f"ℹ️ Houve atualização no rateio (nova cota: **R$ {cota_individual:.2f}**). Como você já pagou **R$ {pago_pelo_usuario:.2f}**, resta apenas a diferença de **R$ {saldo_devedor_usuario:.2f}**.")
 
             st.divider()
 
