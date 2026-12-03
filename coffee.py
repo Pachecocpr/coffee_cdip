@@ -876,7 +876,7 @@ else:
             
             valor_sugerido_input = float(valor_para_pix) if valor_para_pix > 0 else 0.00
 
-            with st.form("form_comprovante"):
+            with st.form("form_comprovante", clear_on_submit=True):
                 valor_pago_input = st.number_input(
                     "Valor Pago (R$):", 
                     value=valor_sugerido_input, 
@@ -891,22 +891,28 @@ else:
                     if valor_pago_input <= 0:
                         st.error("Informe um valor pago maior que zero.")
                     elif arquivo_enviado is not None:
-                        extensao = arquivo_enviado.name.split(".")[-1]
-                        nome_arquivo_salvo = f"comp_user_{user['id']}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.{extensao}"
-                        caminho_completo = os.path.join(PASTA_COMPROVANTES, nome_arquivo_salvo)
+                        # Evita duplicidade se o mesmo arquivo e valor já foram enviados nesta sessão
+                        assinatura_envio = f"{user['id']}_{arquivo_enviado.name}_{arquivo_enviado.size}_{valor_pago_input:.2f}"
+                        if st.session_state.get("ultimo_envio_comp") == assinatura_envio:
+                            st.warning("Este comprovante já foi registrado.")
+                        else:
+                            extensao = arquivo_enviado.name.split(".")[-1]
+                            nome_arquivo_salvo = f"comp_user_{user['id']}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.{extensao}"
+                            caminho_completo = os.path.join(PASTA_COMPROVANTES, nome_arquivo_salvo)
 
-                        with open(caminho_completo, "wb") as f:
-                            f.write(arquivo_enviado.getbuffer())
+                            with open(caminho_completo, "wb") as f:
+                                f.write(arquivo_enviado.getbuffer())
 
-                        conn = get_db_connection()
-                        c = conn.cursor()
-                        c.execute("INSERT INTO pagamentos (data_hora, usuario_id, valor_pago, arquivo_comprovante) VALUES (?, ?, ?, ?)",
-                                  (datetime.now().strftime("%Y-%m-%d %H:%M:%S"), user["id"], valor_pago_input, nome_arquivo_salvo))
-                        conn.commit()
-                        conn.close()
+                            conn = get_db_connection()
+                            c = conn.cursor()
+                            c.execute("INSERT INTO pagamentos (data_hora, usuario_id, valor_pago, arquivo_comprovante) VALUES (?, ?, ?, ?)",
+                                      (datetime.now().strftime("%Y-%m-%d %H:%M:%S"), user["id"], valor_pago_input, nome_arquivo_salvo))
+                            conn.commit()
+                            conn.close()
 
-                        st.success("Comprovante enviado com sucesso! O status do seu pagamento e o seu saldo devedor já foram atualizados.")
-                        st.rerun()
+                            st.session_state["ultimo_envio_comp"] = assinatura_envio
+                            st.success("Comprovante enviado com sucesso! O status do seu pagamento e o seu saldo devedor já foram atualizados.")
+                            st.rerun()
                     else:
                         st.error("Por favor, selecione um arquivo de comprovante.")
 
@@ -918,7 +924,7 @@ else:
             st.code(link_convidado)
 
         # ----------------------------------------------------
-        # 8. PAINEL MASTER / ADM (COM EXCLUSÃO DE USUÁRIO)
+        # 8. PAINEL MASTER / ADM (COM EXCLUSÃO DE USUÁRIO E PAGAMENTO)
         # ----------------------------------------------------
         elif opcao == "🛠️ Painel Master (Gestão)" and user["perfil"] in ["Master", "ADM"]:
             st.header("🛠️ Administração do Sistema e Perfis")
@@ -1089,21 +1095,38 @@ else:
                 conn.close()
 
                 if not df_pagamentos.empty:
-                    st.dataframe(df_pagamentos[["Data/Hora", "Membro", "Valor Pago", "Arquivo"]], use_container_width=True)
+                    st.dataframe(df_pagamentos[["id", "Data/Hora", "Membro", "Valor Pago", "Arquivo"]], use_container_width=True)
 
-                    st.write("Selecione um registro para baixar o comprovante:")
-                    pag_id_sel = st.selectbox("Selecione o Registro de Pagamento:", df_pagamentos["id"].tolist())
+                    st.write("Selecione um registro para baixar ou excluir (em caso de duplicidade):")
+                    pag_id_sel = st.selectbox(
+                        "Selecione o Registro de Pagamento:", 
+                        df_pagamentos["id"].tolist(),
+                        format_func=lambda pid: f"ID {pid} - {df_pagamentos[df_pagamentos['id']==pid]['Membro'].iloc[0]} (R$ {df_pagamentos[df_pagamentos['id']==pid]['Valor Pago'].iloc[0]:.2f})"
+                    )
                     
                     row_pag = df_pagamentos[df_pagamentos["id"] == pag_id_sel].iloc[0]
                     caminho_arq = os.path.join(PASTA_COMPROVANTES, row_pag["Arquivo"])
 
-                    if os.path.exists(caminho_arq):
-                        with open(caminho_arq, "rb") as file:
-                            btn = st.download_button(
-                                label=f"⬇️ Baixar Comprovante de {row_pag['Membro']}",
-                                data=file,
-                                file_name=row_pag["Arquivo"]
-                            )
+                    col_p_btn1, col_p_btn2 = st.columns(2)
+                    with col_p_btn1:
+                        if os.path.exists(caminho_arq):
+                            with open(caminho_arq, "rb") as file:
+                                st.download_button(
+                                    label=f"⬇️ Baixar Comprovante de {row_pag['Membro']}",
+                                    data=file,
+                                    file_name=row_pag["Arquivo"]
+                                )
+                    with col_p_btn2:
+                        if st.button("🗑️ Excluir Registro de Pagamento Selecionado"):
+                            conn = get_db_connection()
+                            c = conn.cursor()
+                            c.execute("DELETE FROM pagamentos WHERE id = ?", (int(pag_id_sel),))
+                            conn.commit()
+                            conn.close()
+                            if os.path.exists(caminho_arq):
+                                os.remove(caminho_arq)
+                            st.success(f"Registro ID {pag_id_sel} removido com sucesso!")
+                            st.rerun()
                 else:
                     st.info("Nenhum comprovante enviado até o momento.")
 
