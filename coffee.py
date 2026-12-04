@@ -757,8 +757,36 @@ else:
             st.header("🎁 Doar Item Extra (Pontua no Ranking)")
             st.write("Trouxe algo de casa para compartilhar com o time sem pedir reembolso? Registre e receba pontos no ranking!")
 
-            with st.form("form_doacao"):
-                item_nome = st.text_input("Item Doador (ex: Bolo caseiro, Pó de café extra):")
+            eh_gestor = user["perfil"] in ["Master", "ADM"]
+            doadores_dict = {}
+            ids_doadores = []
+            idx_padrao = 0
+
+            if eh_gestor:
+                conn = get_db_connection()
+                df_doadores = pd.read_sql_query("SELECT id, nome FROM usuarios WHERE ativo = 1 ORDER BY nome", conn)
+                conn.close()
+                if not df_doadores.empty:
+                    ids_doadores = df_doadores["id"].tolist()
+                    doadores_dict = dict(zip(df_doadores["id"], df_doadores["nome"]))
+                    if user["id"] in ids_doadores:
+                        idx_padrao = ids_doadores.index(user["id"])
+
+            with st.form("form_doacao", clear_on_submit=True):
+                if eh_gestor and ids_doadores:
+                    doador_id_sel = st.selectbox(
+                        "Doador (Participante):",
+                        ids_doadores,
+                        index=idx_padrao,
+                        format_func=lambda x: doadores_dict[x],
+                        help="Como gestor, você pode registrar a doação em nome de qualquer participante."
+                    )
+                    doador_nome_sel = doadores_dict[doador_id_sel]
+                else:
+                    doador_id_sel = user["id"]
+                    doador_nome_sel = user["nome"]
+
+                item_nome = st.text_input("Item Doado (ex: Bolo caseiro, Pó de café extra):")
                 categoria = st.selectbox("Categoria:", ["Insumos Básicos", "Matinais", "Doces/Mimos", "Snacks"])
                 qtd = st.number_input("Quantidade Doada:", min_value=1, step=1)
                 unidade = st.selectbox("Unidade:", ["Unidades", "Kg", "Pacotes", "Litros"])
@@ -771,9 +799,9 @@ else:
                         conn = get_db_connection()
                         c = conn.cursor()
                         c.execute("INSERT INTO doacoes (data_hora, doador_id, item, quantidade, pontos_ganhos) VALUES (?, ?, ?, ?, ?)",
-                                  (datetime.now().strftime("%Y-%m-%d %H:%M:%S"), user["id"], item_nome, int(qtd), pontos))
+                                  (datetime.now().strftime("%Y-%m-%d %H:%M:%S"), int(doador_id_sel), item_nome, int(qtd), pontos))
                         
-                        c.execute("UPDATE usuarios SET pontos = pontos + ? WHERE id = ?", (pontos, user["id"]))
+                        c.execute("UPDATE usuarios SET pontos = pontos + ? WHERE id = ?", (pontos, int(doador_id_sel)))
 
                         c.execute("SELECT quantidade FROM estoque WHERE item = ?", (item_nome,))
                         res = c.fetchone()
@@ -786,9 +814,29 @@ else:
                         conn.commit()
                         conn.close()
                         st.balloons()
-                        st.success(f"Obrigado pela doação! Você ganhou +{pontos} pontos no Ranking!")
+                        if int(doador_id_sel) == user["id"]:
+                            st.success(f"Obrigado pela doação! Você ganhou +{pontos} pontos no Ranking!")
+                        else:
+                            st.success(f"Doação registrada em nome de **{doador_nome_sel}**! +{pontos} pontos adicionados ao Ranking!")
                     else:
                         st.error("Informe o item doado.")
+
+            st.divider()
+
+            st.subheader("📋 Histórico de Doações Recentes")
+            conn = get_db_connection()
+            df_hist_doacoes = pd.read_sql_query("""
+                SELECT d.data_hora as 'Data/Hora', u.nome as 'Doador', d.item as 'Item Doado', CAST(d.quantidade AS INTEGER) as 'Qtd', d.pontos_ganhos as 'Pontos'
+                FROM doacoes d
+                JOIN usuarios u ON d.doador_id = u.id
+                ORDER BY d.id DESC LIMIT 15
+            """, conn)
+            conn.close()
+
+            if not df_hist_doacoes.empty:
+                st.dataframe(df_hist_doacoes, use_container_width=True)
+            else:
+                st.info("Nenhuma doação registrada até o momento.")
 
         # ----------------------------------------------------
         # 6. RANKING DE DOADORES
@@ -1083,7 +1131,7 @@ else:
 
                 st.divider()
 
-                # --- NOVA SEÇÃO: LANÇAMENTO MANUAL DE PAGAMENTO PELO GESTOR ---
+                # --- LANÇAMENTO MANUAL DE PAGAMENTO PELO GESTOR ---
                 st.subheader("✅ Lançar Pagamento / Baixa Manual (Gestor)")
                 st.caption("Registre o pagamento de qualquer participante, anexando o comprovante ou marcando como pago sem anexo.")
 
