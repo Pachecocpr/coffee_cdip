@@ -891,7 +891,6 @@ else:
                     if valor_pago_input <= 0:
                         st.error("Informe um valor pago maior que zero.")
                     elif arquivo_enviado is not None:
-                        # Evita duplicidade se o mesmo arquivo e valor já foram enviados nesta sessão
                         assinatura_envio = f"{user['id']}_{arquivo_enviado.name}_{arquivo_enviado.size}_{valor_pago_input:.2f}"
                         if st.session_state.get("ultimo_envio_comp") == assinatura_envio:
                             st.warning("Este comprovante já foi registrado.")
@@ -924,7 +923,7 @@ else:
             st.code(link_convidado)
 
         # ----------------------------------------------------
-        # 8. PAINEL MASTER / ADM (COM EXCLUSÃO DE USUÁRIO E PAGAMENTO)
+        # 8. PAINEL MASTER / ADM (COM BAIXA MANUAL E EXCLUSÕES)
         # ----------------------------------------------------
         elif opcao == "🛠️ Painel Master (Gestão)" and user["perfil"] in ["Master", "ADM"]:
             st.header("🛠️ Administração do Sistema e Perfis")
@@ -1084,7 +1083,89 @@ else:
 
                 st.divider()
 
-                st.subheader("📥 Comprovantes Enviados pelos Membros")
+                # --- NOVA SEÇÃO: LANÇAMENTO MANUAL DE PAGAMENTO PELO GESTOR ---
+                st.subheader("✅ Lançar Pagamento / Baixa Manual (Gestor)")
+                st.caption("Registre o pagamento de qualquer participante, anexando o comprovante ou marcando como pago sem anexo.")
+
+                conn = get_db_connection()
+                df_membros_ativos = pd.read_sql_query(
+                    "SELECT id, nome FROM usuarios WHERE ativo = 1 AND perfil IN ('Master', 'ADM', 'Usuário') ORDER BY nome",
+                    conn
+                )
+                df_pagos_ind = pd.read_sql_query(
+                    "SELECT usuario_id, SUM(valor_pago) as total_pago FROM pagamentos GROUP BY usuario_id",
+                    conn
+                )
+                conn.close()
+
+                if not df_membros_ativos.empty:
+                    mapa_pagos_gestor = dict(zip(df_pagos_ind["usuario_id"], df_pagos_ind["total_pago"]))
+                    cota_atual_gestor = round((total_compras / total_membros), 2) if total_membros > 0 else 0.00
+
+                    opcoes_membros_ids = df_membros_ativos["id"].tolist()
+                    nomes_membros_dict = dict(zip(df_membros_ativos["id"], df_membros_ativos["nome"]))
+
+                    def formatar_opcao_membro(uid):
+                        ja_pago = mapa_pagos_gestor.get(uid, 0.0)
+                        devido = round(max(0.0, cota_atual_gestor - ja_pago), 2)
+                        status_txt = "Quitado" if (cota_atual_gestor > 0 and devido == 0) else f"Deve R$ {devido:.2f}"
+                        return f"{nomes_membros_dict[uid]} ({status_txt})"
+
+                    membro_pag_id = st.selectbox(
+                        "Selecione o Participante:",
+                        opcoes_membros_ids,
+                        format_func=formatar_opcao_membro,
+                        key="sel_membro_baixa_manual"
+                    )
+
+                    ja_pago_sel = mapa_pagos_gestor.get(membro_pag_id, 0.0)
+                    saldo_devido_sel = round(max(0.0, cota_atual_gestor - ja_pago_sel), 2)
+                    valor_default_gestor = float(saldo_devido_sel) if saldo_devido_sel > 0 else float(cota_atual_gestor)
+
+                    with st.form("form_pagamento_gestor", clear_on_submit=True):
+                        valor_gestor_input = st.number_input(
+                            "Valor Pago pelo Participante (R$):",
+                            value=valor_default_gestor,
+                            min_value=0.00,
+                            step=1.0,
+                            key=f"val_gestor_{membro_pag_id}"
+                        )
+                        arquivo_gestor = st.file_uploader(
+                            "Anexar Comprovante (Opcional - PNG, JPG ou PDF):",
+                            type=["png", "jpg", "jpeg", "pdf"],
+                            key="uploader_gestor_comp"
+                        )
+
+                        btn_lancar_gestor = st.form_submit_button("✅ Confirmar Pagamento")
+
+                        if btn_lancar_gestor:
+                            if valor_gestor_input <= 0:
+                                st.error("Informe um valor maior que zero.")
+                            else:
+                                if arquivo_gestor is not None:
+                                    ext = arquivo_gestor.name.split(".")[-1]
+                                    nome_arq_gestor = f"comp_gestor_user_{membro_pag_id}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.{ext}"
+                                    caminho_gestor = os.path.join(PASTA_COMPROVANTES, nome_arq_gestor)
+                                    with open(caminho_gestor, "wb") as f:
+                                        f.write(arquivo_gestor.getbuffer())
+                                else:
+                                    nome_arq_gestor = "Baixa Manual pelo Gestor (Sem Comprovante)"
+
+                                conn = get_db_connection()
+                                c = conn.cursor()
+                                c.execute(
+                                    "INSERT INTO pagamentos (data_hora, usuario_id, valor_pago, arquivo_comprovante, status) VALUES (?, ?, ?, ?, ?)",
+                                    (datetime.now().strftime("%Y-%m-%d %H:%M:%S"), int(membro_pag_id), float(valor_gestor_input), nome_arq_gestor, "Confirmado")
+                                )
+                                conn.commit()
+                                conn.close()
+
+                                st.success(f"Pagamento de R$ {valor_gestor_input:.2f} registrado para {nomes_membros_dict[membro_pag_id]}!")
+                                st.rerun()
+
+                st.divider()
+
+                st.subheader("📥 Comprovantes e Pagamentos Registrados")
                 conn = get_db_connection()
                 df_pagamentos = pd.read_sql_query("""
                     SELECT p.id, p.data_hora as 'Data/Hora', u.nome as 'Membro', p.valor_pago as 'Valor Pago', p.arquivo_comprovante as 'Arquivo'
@@ -1097,7 +1178,7 @@ else:
                 if not df_pagamentos.empty:
                     st.dataframe(df_pagamentos[["id", "Data/Hora", "Membro", "Valor Pago", "Arquivo"]], use_container_width=True)
 
-                    st.write("Selecione um registro para baixar ou excluir (em caso de duplicidade):")
+                    st.write("Selecione um registro para baixar o comprovante ou excluir:")
                     pag_id_sel = st.selectbox(
                         "Selecione o Registro de Pagamento:", 
                         df_pagamentos["id"].tolist(),
@@ -1116,6 +1197,8 @@ else:
                                     data=file,
                                     file_name=row_pag["Arquivo"]
                                 )
+                        else:
+                            st.info("ℹ️ Baixa manual realizada pelo gestor (sem arquivo anexado).")
                     with col_p_btn2:
                         if st.button("🗑️ Excluir Registro de Pagamento Selecionado"):
                             conn = get_db_connection()
@@ -1128,7 +1211,7 @@ else:
                             st.success(f"Registro ID {pag_id_sel} removido com sucesso!")
                             st.rerun()
                 else:
-                    st.info("Nenhum comprovante enviado até o momento.")
+                    st.info("Nenhum pagamento registrado até o momento.")
 
             with tab_limpeza:
                 st.subheader("🧹 Limpeza Seletiva de Dados (Apenas Usuário Master)")
